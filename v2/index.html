@@ -1024,6 +1024,10 @@
     .pp-panel[data-view="teacher"] #pp-helper-student { display: none !important; }
     .pp-panel[data-view="student"] #pp-helper-teacher { display: none !important; }
     .pp-panel[data-view="student"] #pp-bank-load-teacher { display: none !important; }
+    .pp-panel[data-view="student"] #pp-enter-question-row,
+    .pp-panel[data-view="student"] .pp-enter-question,
+    body:not(.teacher-unlocked) #pp-enter-question-row,
+    body:not(.teacher-unlocked) .pp-enter-question { display: none !important; }
     #pp-bank-empty {
       margin: 0.75rem 0 0;
       padding: 0.75rem 0.85rem;
@@ -1269,13 +1273,16 @@
         </div>
         <p class="pp-source-hint">來源：老師本機題庫（非考評局自動抓取）</p>
       </div>
-      <p class="empty" id="pp-bank-empty" hidden>呢年／語言未有老師儲存嘅題目全文。請老師喺「老師」模式題庫貼上並儲存。</p>
+      <p class="empty" id="pp-bank-empty" hidden>呢年／語言未有老師儲存嘅題目全文。請老師喺「老師」模式貼上或 OCR 後儲存。</p>
+      <div class="actions" id="pp-enter-question-row">
+        <button type="button" class="btn btn-primary btn-sm pp-enter-question" id="pp-enter-question">為呢年貼上題目</button>
+      </div>
 
       <!-- Teacher-only: Drive catalog list (optional secondary) -->
       <div id="pp-teacher-browse" hidden>
         <div class="field grow" style="margin-top:0.85rem;margin-bottom:0.35rem;">
           <span class="label">Drive 目錄一覽（可選）</span>
-          <span class="hint" style="margin:0;">主題摘要＋連結；完整題幹請用上方題庫儲存</span>
+          <span class="hint" style="margin:0;">主題摘要＋連結；完整題幹請按「為呢年貼上題目」儲存</span>
         </div>
         <ul class="pp-list" id="pp-list" aria-label="歷屆題目清單"></ul>
         <div class="pp-detail" id="pp-detail" hidden>
@@ -1283,7 +1290,7 @@
           <p class="pp-detail-sub" id="pp-detail-meta"></p>
           <div class="actions" id="pp-drive-actions"></div>
           <div class="actions" style="margin-top:0.65rem;" id="pp-catalog-actions">
-            <button type="button" class="btn btn-primary btn-sm" id="pp-prefill">預填題目標籤</button>
+            <button type="button" class="btn btn-primary btn-sm pp-enter-question" id="pp-prefill">為呢年貼上題目</button>
             <button type="button" class="btn btn-secondary btn-sm" id="pp-prep-ms">老師：準備貼評分點</button>
             <a class="btn btn-ghost btn-sm" id="pp-folder" href="#" target="_blank" rel="noopener noreferrer">開啟資料夾</a>
           </div>
@@ -1430,7 +1437,7 @@
         <div class="qb-grid">
           <div class="field">
             <label for="qb-year">年份</label>
-            <input type="number" id="qb-year" min="1991" max="2099" placeholder="e.g. 2024" />
+            <input type="number" id="qb-year" min="1991" max="2099" placeholder="跟頁頂年份" />
           </div>
           <div class="field">
             <span class="label" id="qb-lang-label">語言</span>
@@ -2360,6 +2367,8 @@
   let questionBank = []; // array of bank items
   let qbFormLang = "zh";
   let selectedBankId = null;
+  let qbBoundKey = "";
+  let qbSkipAutoload = false;
 
   function loadQuestionBank() {
     try {
@@ -2444,7 +2453,108 @@
     if (els.qbMsVisible) els.qbMsVisible.checked = false;
     if (els.qbUpdate) els.qbUpdate.disabled = true;
     if (els.qbDelete) els.qbDelete.disabled = true;
+    qbBoundKey = "";
     if (els.qbStatus) els.qbStatus.textContent = "題庫共 " + questionBank.length + " 條。表單已清空。";
+  }
+
+  function catalogItemForYear(year) {
+    const items = filteredItems().filter((it) => it.year === year);
+    const lang = PP_STORAGE.lang === "en" ? "en" : "zh";
+    return items.find((it) => it[lang]) || items[0] || null;
+  }
+
+  function selectionSlotKey() {
+    const lang = PP_STORAGE.lang === "en" ? "en" : "zh";
+    return String(PP_STORAGE.year) + "|" + lang + "|" + (PP_STORAGE.paper || "");
+  }
+
+  function qbFormDirty() {
+    const typedQ = (els.qbQuestion && els.qbQuestion.value || "").trim();
+    if (!typedQ) return false;
+    const editingId = (els.qbEditId && els.qbEditId.value || "").trim();
+    if (!editingId) return true;
+    const saved = findBankItem(editingId);
+    if (!saved) return true;
+    return typedQ !== String(saved.questionText || "").trim();
+  }
+
+  function applySelectionToQbForm(opts) {
+    opts = opts || {};
+    if (mode !== "teacher" || !els.qbYear) return false;
+    const year = PP_STORAGE.year;
+    const lang = PP_STORAGE.lang === "en" ? "en" : "zh";
+    const key = selectionSlotKey();
+    const switchingSlot = qbBoundKey !== key;
+    if (switchingSlot && qbBoundKey && qbFormDirty()) {
+      if (opts.notify) showToast("表單仲有另一年／語言嘅題目未儲存。請先儲存或按「清空表單」。");
+      return false;
+    }
+    if (!switchingSlot && !opts.force && !qbSkipAutoload) return true;
+
+    const cat = catalogItemForYear(year);
+    if (switchingSlot) {
+      if (els.qbQuestion) els.qbQuestion.value = "";
+      if (els.qbMs) setMsFieldValue("qb-ms", "", { silent: true });
+      if (els.qbMsVisible) els.qbMsVisible.checked = false;
+      if (els.qbQref) els.qbQref.value = cat ? (cat.question || "") : "";
+      if (els.qbTopic) els.qbTopic.value = cat ? (cat.topic || "") : "";
+      if (els.qbEditId) els.qbEditId.value = "";
+      if (els.qbUpdate) els.qbUpdate.disabled = true;
+      if (els.qbDelete) els.qbDelete.disabled = true;
+    }
+    els.qbYear.value = year != null ? String(year) : "";
+    setQbFormLang(lang);
+    if (els.qbPaper) {
+      if (PP_STORAGE.paper === "Paper 1B") els.qbPaper.value = "Paper 1B";
+      else if (cat && cat.paper) els.qbPaper.value = cat.paper;
+    }
+    qbBoundKey = key;
+    const skipLoad = qbSkipAutoload;
+    qbSkipAutoload = false;
+    const typedQ = (els.qbQuestion && els.qbQuestion.value || "").trim();
+    const matches = year == null ? [] : bankItemsFor(year, lang);
+    if (!skipLoad && !typedQ && matches.length === 1) {
+      fillQbForm(matches[0]);
+    } else if (!typedQ && els.qbStatus) {
+      let msg = "題庫共 " + questionBank.length + " 條。而家對準 " +
+        (year != null ? year : "—") + " " + langLabel(lang) + "。";
+      if (matches.length > 1) {
+        msg += "呢年有 " + matches.length + " 條，可喺清單按「編輯」，或貼上新題再儲存。";
+      } else {
+        msg += "貼上或 OCR 題目後按「儲存到題庫」。";
+      }
+      els.qbStatus.textContent = msg;
+    }
+    return true;
+  }
+
+  function showSlotForBankItem(item) {
+    if (!item) return;
+    PP_STORAGE.year = item.year;
+    PP_STORAGE.lang = item.lang === "en" ? "en" : "zh";
+    if (item.paper === "Paper 1B") PP_STORAGE.paper = "Paper 1B";
+    const cat = catalogItemForYear(item.year);
+    if (!(cat && PP_STORAGE.itemId === cat.id)) PP_STORAGE.itemId = null;
+    qbBoundKey = selectionSlotKey();
+    if (els.ppLangZh) els.ppLangZh.setAttribute("aria-pressed", String(PP_STORAGE.lang === "zh"));
+    if (els.ppLangEn) els.ppLangEn.setAttribute("aria-pressed", String(PP_STORAGE.lang === "en"));
+    if (els.ppPaperAll) els.ppPaperAll.setAttribute("aria-pressed", String(PP_STORAGE.paper === "全部"));
+    if (els.ppPaper1b) els.ppPaper1b.setAttribute("aria-pressed", String(PP_STORAGE.paper === "Paper 1B"));
+  }
+
+  function focusManualEntry() {
+    if (mode !== "teacher") {
+      setMode("teacher");
+      return;
+    }
+    const ok = applySelectionToQbForm({ notify: true, force: true });
+    const card = $("t-qb-card");
+    if (card && card.scrollIntoView) card.scrollIntoView({ behavior: "smooth", block: "start" });
+    if (ok && els.qbQuestion) els.qbQuestion.focus();
+    if (ok) {
+      const y = PP_STORAGE.year != null ? String(PP_STORAGE.year) : "";
+      showToast("已對準 " + y + " " + langLabel(PP_STORAGE.lang) + "。貼上或 OCR 後按「儲存到題庫」。");
+    }
   }
 
   function fillQbForm(item) {
@@ -2464,7 +2574,11 @@
   }
 
   function readQbForm() {
-    const year = Number(els.qbYear.value);
+    let year = Number(els.qbYear.value);
+    if ((!year || Number.isNaN(year)) && PP_STORAGE.year) {
+      year = Number(PP_STORAGE.year);
+      if (els.qbYear) els.qbYear.value = String(year);
+    }
     const questionText = (els.qbQuestion.value || "").trim();
     if (!year || Number.isNaN(year)) {
       showToast("請填年份");
@@ -2542,10 +2656,23 @@
   function saveBankNew() {
     const item = readQbForm();
     if (!item) return;
-    // always create new id when using 儲存
+    const existingId = (els.qbEditId && els.qbEditId.value || "").trim();
+    const idx = existingId ? questionBank.findIndex((x) => x.id === existingId) : -1;
+    if (idx >= 0) {
+      item.id = existingId;
+      questionBank[idx] = item;
+      persistQuestionBank();
+      showSlotForBankItem(item);
+      renderQbList();
+      fillQbForm(item);
+      refreshPastPapersAfterBankChange();
+      showToast("已儲存到題庫");
+      return;
+    }
     item.id = "qb-" + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
     questionBank.push(item);
     persistQuestionBank();
+    showSlotForBankItem(item);
     renderQbList();
     fillQbForm(item);
     refreshPastPapersAfterBankChange();
@@ -2562,6 +2689,7 @@
     }
     questionBank[idx] = item;
     persistQuestionBank();
+    showSlotForBankItem(item);
     renderQbList();
     fillQbForm(item);
     refreshPastPapersAfterBankChange();
@@ -2684,7 +2812,15 @@
     if (els.qbSave) els.qbSave.addEventListener("click", saveBankNew);
     if (els.qbUpdate) els.qbUpdate.addEventListener("click", updateBankItem);
     if (els.qbDelete) els.qbDelete.addEventListener("click", deleteBankItem);
-    if (els.qbClear) els.qbClear.addEventListener("click", () => { clearQbForm(); showToast("表單已清空"); });
+    if (els.qbClear) els.qbClear.addEventListener("click", () => {
+      qbSkipAutoload = true;
+      clearQbForm();
+      applySelectionToQbForm({ force: true });
+      showToast("表單已清空");
+    });
+    document.querySelectorAll(".pp-enter-question").forEach((btn) => {
+      btn.addEventListener("click", focusManualEntry);
+    });
     if (els.qbExport) els.qbExport.addEventListener("click", exportBankJson);
     if (els.qbImport && els.qbImportFile) {
       els.qbImport.addEventListener("click", () => els.qbImportFile.click());
@@ -2844,10 +2980,14 @@
       hideBankTextPanel();
       if (els.ppBankEmpty) els.ppBankEmpty.hidden = false;
       selectedBankId = null;
+      if (els.sQuestion && els.sQuestion.value) {
+        els.sQuestion.value = "";
+        scheduleSave();
+      }
       return;
     }
     selectedBankId = item.id;
-    PP_STORAGE.itemId = item.id;
+    if (!findItem(PP_STORAGE.itemId)) PP_STORAGE.itemId = item.id;
     if (els.ppBankEmpty) els.ppBankEmpty.hidden = true;
     if (els.ppBankTextWrap) els.ppBankTextWrap.hidden = false;
     if (els.ppBankTopic) els.ppBankTopic.textContent = item.topic || "（題庫 · 無主題）";
@@ -2901,7 +3041,7 @@
         els.ppBankEmpty.hidden = false;
         els.ppBankEmpty.textContent = year == null
           ? "目錄未載入年份。請重新整理頁面；若仍空白，話我知。"
-          : "呢年／語言未有老師儲存嘅題目全文。可喺老師模式題庫貼上／OCR 儲存；老師模式亦可睇 Drive 目錄連結。";
+          : "呢年／語言未有老師儲存嘅題目全文。老師模式可按「為呢年貼上題目」貼上或 OCR 後儲存。";
       }
       return;
     }
@@ -2928,30 +3068,24 @@
     if (els.ppDriveActions) els.ppDriveActions.innerHTML = "";
   }
 
+  function clearCatalogDetail() {
+    if (els.ppDetail) {
+      els.ppDetail.hidden = true;
+      els.ppDetail.classList.remove("visible");
+    }
+    if (els.ppDriveActions) els.ppDriveActions.innerHTML = "";
+  }
+
   function renderPpDetail(item) {
     if (!item) {
-      if (els.ppDetail) {
-        els.ppDetail.hidden = true;
-        els.ppDetail.classList.remove("visible");
-      }
-      if (els.ppDriveActions) els.ppDriveActions.innerHTML = "";
-      if (els.ppCatalogActions) els.ppCatalogActions.hidden = false;
-      // do not wipe bank panel here when student view manages it separately
-      if (mode === "teacher") {
-        // teacher catalog clear — keep bank panel if a bank id still selected
-        const bank = findBankItem(PP_STORAGE.itemId);
-        if (!bank) hideBankTextPanel();
-      }
+      clearCatalogDetail();
       return;
     }
     if (item._source === "bank" || (item.questionText && !item.zh && !item.en && String(item.id || "").indexOf("qb-") === 0)) {
       renderBankDetail(item);
       return;
     }
-    selectedBankId = null;
-    // catalog item: show Drive detail; hide bank full text
-    hideBankTextPanel();
-    if (els.ppBankEmpty) els.ppBankEmpty.hidden = true;
+    // Drive links stay beside any saved bank text. They never replace it.
     if (els.ppCatalogActions) els.ppCatalogActions.hidden = false;
     const lang = PP_STORAGE.lang;
     const pack = item[lang] || {};
@@ -3015,10 +3149,7 @@
     // Student primary flow: year (+ lang) → bank question text (no list)
     if (mode === "student") {
       if (els.ppList) els.ppList.innerHTML = "";
-      if (els.ppDetail) {
-        els.ppDetail.hidden = true;
-        els.ppDetail.classList.remove("visible");
-      }
+      clearCatalogDetail();
       renderStudentBankView();
       return;
     }
@@ -3031,11 +3162,15 @@
     els.ppList.innerHTML = "";
     if (year == null) {
       els.ppList.innerHTML = '<li class="empty">未有年份資料</li>';
+      clearCatalogDetail();
+      applySelectionToQbForm();
       return;
     }
     const catalogItems = itemsFor(year, lang);
     if (!catalogItems.length) {
-      els.ppList.innerHTML = '<li class="empty">呢年／語言未有 Drive 目錄選題（可用上方題庫儲存全文）</li>';
+      els.ppList.innerHTML = '<li class="empty">呢年／語言未有 Drive 目錄選題（仍可按「為呢年貼上題目」儲存全文）</li>';
+      clearCatalogDetail();
+      applySelectionToQbForm();
       return;
     }
     let selectedStillValid = false;
@@ -3061,7 +3196,11 @@
     if (selectedStillValid) {
       const cat = findItem(PP_STORAGE.itemId);
       if (cat) renderPpDetail(cat);
+      else clearCatalogDetail();
+    } else {
+      clearCatalogDetail();
     }
+    applySelectionToQbForm();
   }
 
   function prefillQuestionLabel() {
@@ -3099,7 +3238,10 @@
   els.ppLangZh.addEventListener("click", () => setPpLang("zh"));
   els.ppLangEn.addEventListener("click", () => setPpLang("en"));
   els.ppYear.addEventListener("change", () => {
-    PP_STORAGE.year = Number(els.ppYear.value);
+    const next = Number(els.ppYear.value);
+    if (!next || Number.isNaN(next)) return;
+    if (next === PP_STORAGE.year) return;
+    PP_STORAGE.year = next;
     PP_STORAGE.itemId = null;
     renderPpList();
     scheduleSave();
@@ -3114,7 +3256,9 @@
       }
     });
   }
-  els.ppPrefill.addEventListener("click", prefillQuestionLabel);
+  if (els.ppPrefill && !els.ppPrefill.classList.contains("pp-enter-question")) {
+    els.ppPrefill.addEventListener("click", prefillQuestionLabel);
+  }
   els.ppPrepMs.addEventListener("click", prepTeacherPasteMs);
 
   /* ---------- Mode switch + teacher PIN ---------- */
